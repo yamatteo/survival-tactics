@@ -5,6 +5,28 @@ extends RefCounted
 ## so the player can dodge it or push the enemy so it hits something else.
 
 
+const WANDER_CHANCE := 0.6  # chance an unaware monster takes a random step
+
+
+## One monster's turn. If it can see the target it closes in and telegraphs
+## an attack (returns true). Otherwise it wanders at random (returns false).
+static func take_turn(enemy: Unit, board: Board, target: Unit) -> bool:
+	if Board.can_see(enemy.pos, target.pos):
+		plan_turn(enemy, board, target)
+		return true
+	wander(enemy, board)
+	return false
+
+
+static func wander(enemy: Unit, board: Board) -> void:
+	enemy.intent_dir = Vector2i.ZERO
+	if randf() > WANDER_CHANCE:
+		return
+	var dir: Vector2i = Board.DIRECTIONS.pick_random()
+	if board.is_free(enemy.pos + dir):
+		enemy.pos += dir
+
+
 ## Moves `enemy` to its favourite reachable tile and sets its attack direction.
 static func plan_turn(enemy: Unit, board: Board, target: Unit) -> void:
 	var options := board.reachable_tiles(enemy.pos, enemy.move_range)

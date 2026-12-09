@@ -14,7 +14,9 @@ func check(condition: bool, label: String) -> void:
 
 func _initialize() -> void:
 	test_rules()
-	await test_full_game()
+	test_sight()
+	test_world_gen()
+	await test_scene_runs()
 	print("%d failure(s)" % failures)
 	quit(1 if failures > 0 else 0)
 
@@ -45,18 +47,59 @@ func test_rules() -> void:
 	check(spitter.has_intent(), "AI always telegraphs an attack")
 
 
-## Plays the real scene: the survivor never acts, just ends turns.
-func test_full_game() -> void:
+func test_sight() -> void:
+	var board := Board.from_layout([
+		"@...B......",
+		"...........",
+		"..........S",
+	])
+	var player := board.player()
+	var near := board.unit_at(Vector2i(4, 0))
+	var far := board.unit_at(Vector2i(10, 2))
+	check(Board.can_see(player.pos, Vector2i(4, 4)) and not Board.can_see(player.pos, Vector2i(5, 0)), "sight is a 9x9 square")
+	check(EnemyAI.take_turn(near, board, player) and near.has_intent(), "a monster that sees you telegraphs")
+	check(not EnemyAI.take_turn(far, board, player) and not far.has_intent(), "a monster that can't see you wanders")
+
+
+func test_world_gen() -> void:
+	var board := WorldGen.generate(12345)
+	var player := board.player()
+	check(board.width == WorldGen.WIDTH and board.height == WorldGen.HEIGHT, "world is %dx%d" % [WorldGen.WIDTH, WorldGen.HEIGHT])
+	check(board.enemies().size() == WorldGen.ENEMY_COUNT, "world has %d monsters" % WorldGen.ENEMY_COUNT)
+	var all_far := true
+	for enemy in board.enemies():
+		if Board.can_see(enemy.pos, player.pos):
+			all_far = false
+	check(all_far, "no monster starts in sight of the survivor")
+	# Every monster stands next to a tile the survivor can walk to.
+	var walkable := board.reachable_tiles(player.pos, 9999)
+	var all_reachable := true
+	for enemy in board.enemies():
+		var touches := false
+		for dir in Board.DIRECTIONS:
+			if enemy.pos + dir in walkable or enemy.pos + dir == player.pos:
+				touches = true
+		if not touches:
+			all_reachable = false
+	check(all_reachable, "every monster can be reached")
+	var again := WorldGen.generate(12345)
+	check(again.player().pos == player.pos and again.enemies()[0].pos == board.enemies()[0].pos, "same seed, same world")
+
+
+## Plays the real scene for a while: the survivor walks around and ends turns.
+func test_scene_runs() -> void:
 	var game: Node2D = load("res://scenes/main.tscn").instantiate()
 	root.add_child(game)
-	var ended_turns := 0
-	for frame in 3000:
+	var turns := 0
+	for frame in 4000:
 		await process_frame
 		if game.phase == game.Phase.PLAYER:
-			game.end_player_turn()
-			ended_turns += 1
-		if game.phase == game.Phase.WON or game.phase == game.Phase.LOST:
+			game.step(Board.DIRECTIONS.pick_random())
+			if game.phase == game.Phase.PLAYER:
+				game.end_player_turn()  # step was blocked
+			turns += 1
+		if game.phase == game.Phase.WON or game.phase == game.Phase.LOST or turns >= 60:
 			break
-	check(game.phase == game.Phase.WON or game.phase == game.Phase.LOST, "a passive game reaches an ending")
-	print("    ended %d turns, final phase %s, HP %d" % [ended_turns, game.Phase.keys()[game.phase], game.player.hp])
+	check(turns > 0, "the game loop runs")
+	print("    played %d turns, phase %s, HP %d, monsters left %d" % [turns, game.Phase.keys()[game.phase], game.player.hp, game.board.enemies().size()])
 	game.queue_free()

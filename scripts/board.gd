@@ -7,6 +7,8 @@ enum Tile { GROUND, ROCK, WATER }
 
 const DIRECTIONS: Array[Vector2i] = [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
 const MAX_LOG_LINES := 14
+## How far anyone can see, in tiles, in every direction (4 = a 9x9 square).
+const SIGHT_RADIUS := 4
 
 var width := 0
 var height := 0
@@ -42,8 +44,28 @@ static func from_layout(layout: Array) -> Board:
 	return board
 
 
+## An empty board of plain ground, to be filled in by WorldGen.
+static func create(w: int, h: int) -> Board:
+	var board := Board.new()
+	board.width = w
+	board.height = h
+	for i in w * h:
+		board._tiles.append(Tile.GROUND)
+	return board
+
+
+## Steps needed to walk from a to b (no diagonals).
 static func distance(a: Vector2i, b: Vector2i) -> int:
 	return absi(a.x - b.x) + absi(a.y - b.y)
+
+
+## Size of the square around a that contains b (diagonals count as 1).
+static func sight_distance(a: Vector2i, b: Vector2i) -> int:
+	return maxi(absi(a.x - b.x), absi(a.y - b.y))
+
+
+static func can_see(a: Vector2i, b: Vector2i) -> bool:
+	return sight_distance(a, b) <= SIGHT_RADIUS
 
 
 # ---------- Queries ----------
@@ -54,6 +76,10 @@ func in_bounds(p: Vector2i) -> bool:
 
 func get_tile(p: Vector2i) -> int:
 	return _tiles[p.y * width + p.x]
+
+
+func set_tile(p: Vector2i, tile: int) -> void:
+	_tiles[p.y * width + p.x] = tile
 
 
 func is_walkable(p: Vector2i) -> bool:

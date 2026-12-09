@@ -2,38 +2,28 @@ extends Node2D
 ## Main game controller: owns the board, runs the turn loop, reads input and
 ## draws everything with plain shapes (no art assets needed yet).
 ##
-## Turn order (telegraphed tactics):
-##   1. Enemies move and TELEGRAPH their attacks (red tiles + lines).
-##   2. You move once and/or shove once. Dodge the red tiles, or shove enemies
+## The world is a large random map, but you only see the 9x9 square around
+## you, and monsters only see that far too. Each turn:
+##   1. Monsters act. Those that see you close in and TELEGRAPH an attack
+##      (red tiles + lines); the rest wander.
+##   2. You move once and/or shove once. Dodge the red tiles, or shove monsters
 ##      so their attacks hit each other, or into water and rocks.
-##   3. Press Space: enemies carry out the attacks they telegraphed.
-##   Survive TURNS_TO_SURVIVE turns to win.
+##   3. Press Space (or use the arrow keys): monsters carry out their attacks.
+##   Kill every monster in the world to win.
 
 const TILE_SIZE := 64
 const BOARD_ORIGIN := Vector2(32, 32)
-const SIDEBAR_X := 580.0
+const SIDEBAR_X := 640.0
 const SIDEBAR_WIDTH := 340.0
-const TURNS_TO_SURVIVE := 6
-const REINFORCEMENT_TURNS := [2, 4]  # a new enemy arrives at the start of these turns
-const STEP_DELAY := 0.3  # seconds between enemy actions, so you can follow them
-
-## Map legend: . ground, # rock, ~ water, @ survivor, B brute, S spitter
-const LAYOUT := [
-	"..#.....",
-	".....~~.",
-	"..B..~..",
-	"........",
-	".#..@..#",
-	"......S.",
-	".~~.....",
-	"....#...",
-]
+const STEP_DELAY := 0.3  # seconds between visible monster actions
+const REST_TURNS := 5  # turns with no monster hunting you to heal 1 HP
 
 const COLORS := {
 	"ground": Color("3b4a36"),
 	"ground_alt": Color("36442f"),
 	"rock": Color("6b6460"),
 	"water": Color("1f4a6e"),
+	"void": Color("0b0c0d"),
 	"grid": Color(0, 0, 0, 0.25),
 	"hover": Color(1, 1, 1, 0.6),
 	"move": Color(0.85, 0.95, 1.0, 0.22),
@@ -51,14 +41,25 @@ const COLORS := {
 	"bad": Color("ff7070"),
 }
 
+const ARROW_KEYS := {
+	KEY_UP: Vector2i.UP, KEY_W: Vector2i.UP,
+	KEY_DOWN: Vector2i.DOWN, KEY_S: Vector2i.DOWN,
+	KEY_LEFT: Vector2i.LEFT, KEY_A: Vector2i.LEFT,
+	KEY_RIGHT: Vector2i.RIGHT, KEY_D: Vector2i.RIGHT,
+}
+
 enum Phase { PLAYER, ENEMY, WON, LOST }
 
 var board: Board
 var player: Unit
+var world_seed := 0
+var total_enemies := 0
 var phase := Phase.ENEMY
 var turn := 1
 var has_moved := false
 var has_attacked := false
+var hunters := 0  # monsters that saw you this turn
+var turns_unseen := 0
 var hovered_tile := Vector2i(-1, -1)
 
 
@@ -67,40 +68,55 @@ func _ready() -> void:
 
 
 func new_game() -> void:
-	board = Board.from_layout(LAYOUT)
+	world_seed = randi()
+	board = WorldGen.generate(world_seed)
 	player = board.player()
+	total_enemies = board.enemies().size()
 	turn = 1
+	turns_unseen = 0
 	board.add_log("You wake up in the wilds.")
-	board.add_log("Survive %d turns." % TURNS_TO_SURVIVE)
+	board.add_log("%d monsters roam this land. Kill them all." % total_enemies)
 	start_turn()
 
 
 # ---------- Turn loop ----------
 
-## Enemy planning phase: reinforcements arrive, enemies move and telegraph.
+## Monster phase: hunters move and telegraph, the rest wander.
 func start_turn() -> void:
 	phase = Phase.ENEMY
 	has_moved = false
 	has_attacked = false
-	if turn in REINFORCEMENT_TURNS:
-		spawn_reinforcement()
+	hunters = 0
 	for enemy in board.enemies():
-		EnemyAI.plan_turn(enemy, board, player)
-		queue_redraw()
-		await get_tree().create_timer(STEP_DELAY).timeout
+		if EnemyAI.take_turn(enemy, board, player):
+			hunters += 1
+			queue_redraw()
+			await get_tree().create_timer(STEP_DELAY).timeout
+	rest_if_safe()
 	phase = Phase.PLAYER
-	board.add_log("-- Turn %d: your move --" % turn)
 	queue_redraw()
 
 
-## Enemy attack phase: every enemy hits the tile it telegraphed.
+## Heals the survivor after REST_TURNS turns in a row with nobody hunting.
+func rest_if_safe() -> void:
+	if hunters > 0:
+		turns_unseen = 0
+		return
+	turns_unseen += 1
+	if turns_unseen >= REST_TURNS and player.hp < player.max_hp:
+		player.hp += 1
+		turns_unseen = 0
+		board.add_log("You catch your breath. +1 HP.")
+
+
+## Attack phase: every hunting monster hits the tile it telegraphed.
 func end_player_turn() -> void:
 	if phase != Phase.PLAYER:
 		return
 	phase = Phase.ENEMY
 	for enemy in board.enemies():
 		if not enemy.is_alive() or not enemy.has_intent():
-			continue  # it may have been killed by another enemy this phase
+			continue  # it may have been killed by another monster this phase
 		var victim := board.unit_at(board.intent_target(enemy))
 		if victim != null and victim != enemy:
 			board.add_log("%s hits %s!" % [enemy.display_name, victim.display_name])
@@ -115,42 +131,18 @@ func end_player_turn() -> void:
 	if not player.is_alive():
 		phase = Phase.LOST
 		board.add_log("You died. Press R to try again.")
-	elif turn >= TURNS_TO_SURVIVE:
-		phase = Phase.WON
-		board.add_log("You survived! Press R to play again.")
 	elif not check_victory():
 		turn += 1
 		start_turn()
 	queue_redraw()
 
 
-## Wins early if every enemy is dead and no more are coming.
 func check_victory() -> bool:
-	var more_coming := false
-	for t in REINFORCEMENT_TURNS:
-		if t > turn:
-			more_coming = true
-	if board.enemies().is_empty() and not more_coming:
+	if board.enemies().is_empty():
 		phase = Phase.WON
-		board.add_log("The area is clear. You survived!")
+		board.add_log("The land is clear. You survived!")
 		return true
 	return false
-
-
-func spawn_reinforcement() -> void:
-	var candidates: Array[Vector2i] = []
-	for y in board.height:
-		for x in board.width:
-			var p := Vector2i(x, y)
-			var on_edge := x == 0 or y == 0 or x == board.width - 1 or y == board.height - 1
-			if on_edge and board.is_free(p) and Board.distance(p, player.pos) >= 4:
-				candidates.append(p)
-	if candidates.is_empty():
-		return
-	var kind: String = ["brute", "spitter"].pick_random()
-	var enemy := Unit.new(kind, candidates.pick_random())
-	board.units.append(enemy)
-	board.add_log("A %s emerges from the wilds!" % enemy.display_name)
 
 
 # ---------- Player actions ----------
@@ -179,7 +171,7 @@ func shove(target: Unit) -> void:
 
 
 func on_tile_clicked(tile: Vector2i) -> void:
-	if phase != Phase.PLAYER or not board.in_bounds(tile):
+	if phase != Phase.PLAYER or not board.in_bounds(tile) or not in_view(tile):
 		return
 	if can_shove(tile):
 		shove(board.unit_at(tile))
@@ -187,6 +179,21 @@ func on_tile_clicked(tile: Vector2i) -> void:
 		player.pos = tile
 		has_moved = true
 	queue_redraw()
+
+
+## Arrow keys / WASD: step or shove one tile in that direction, then end the turn.
+func step(dir: Vector2i) -> void:
+	if phase != Phase.PLAYER:
+		return
+	var tile := player.pos + dir
+	if can_shove(tile):
+		shove(board.unit_at(tile))
+	elif not has_moved and not has_attacked and board.is_free(tile):
+		player.pos = tile
+		has_moved = true
+	else:
+		return  # blocked: don't waste the turn
+	end_player_turn()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -201,6 +208,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	var key := event as InputEventKey
 	if key and key.pressed and not key.echo:
+		if ARROW_KEYS.has(key.keycode):
+			step(ARROW_KEYS[key.keycode])
+			return
 		match key.keycode:
 			KEY_SPACE, KEY_ENTER:
 				end_player_turn()
@@ -209,10 +219,19 @@ func _unhandled_input(event: InputEvent) -> void:
 					new_game()
 
 
-# ---------- Drawing ----------
+# ---------- Camera: the view follows the survivor ----------
+
+## World tile shown in the top-left corner of the view.
+func view_corner() -> Vector2i:
+	return player.pos - Vector2i(Board.SIGHT_RADIUS, Board.SIGHT_RADIUS)
+
+
+func in_view(p: Vector2i) -> bool:
+	return Board.can_see(player.pos, p)
+
 
 func tile_rect(p: Vector2i) -> Rect2:
-	return Rect2(BOARD_ORIGIN + Vector2(p) * TILE_SIZE, Vector2(TILE_SIZE, TILE_SIZE))
+	return Rect2(BOARD_ORIGIN + Vector2(p - view_corner()) * TILE_SIZE, Vector2(TILE_SIZE, TILE_SIZE))
 
 
 func tile_center(p: Vector2i) -> Vector2:
@@ -221,8 +240,10 @@ func tile_center(p: Vector2i) -> Vector2:
 
 func screen_to_tile(screen_pos: Vector2) -> Vector2i:
 	var local := (screen_pos - BOARD_ORIGIN) / TILE_SIZE
-	return Vector2i(floori(local.x), floori(local.y))
+	return view_corner() + Vector2i(floori(local.x), floori(local.y))
 
+
+# ---------- Drawing ----------
 
 func _draw() -> void:
 	if board == null:
@@ -235,10 +256,14 @@ func _draw() -> void:
 
 
 func draw_terrain() -> void:
-	for y in board.height:
-		for x in board.width:
-			var p := Vector2i(x, y)
+	var size := Board.SIGHT_RADIUS * 2 + 1
+	for dy in size:
+		for dx in size:
+			var p := view_corner() + Vector2i(dx, dy)
 			var rect := tile_rect(p)
+			if not board.in_bounds(p):
+				draw_rect(rect, COLORS["void"])
+				continue
 			match board.get_tile(p):
 				Board.Tile.ROCK:
 					draw_rect(rect, COLORS["ground_alt"])
@@ -246,9 +271,9 @@ func draw_terrain() -> void:
 				Board.Tile.WATER:
 					draw_rect(rect, COLORS["water"])
 				_:
-					draw_rect(rect, COLORS["ground"] if (x + y) % 2 == 0 else COLORS["ground_alt"])
+					draw_rect(rect, COLORS["ground"] if (p.x + p.y) % 2 == 0 else COLORS["ground_alt"])
 			draw_rect(rect, COLORS["grid"], false, 1.0)
-	if board.in_bounds(hovered_tile):
+	if board.in_bounds(hovered_tile) and in_view(hovered_tile):
 		draw_rect(tile_rect(hovered_tile).grow(-2), COLORS["hover"], false, 2.0)
 
 
@@ -267,10 +292,10 @@ func draw_player_options() -> void:
 func draw_intents() -> void:
 	var damage_on_tile := {}  # tile -> total incoming damage
 	for enemy in board.enemies():
-		if not enemy.has_intent():
+		if not enemy.has_intent() or not in_view(enemy.pos):
 			continue
 		var target := board.intent_target(enemy)
-		if not board.in_bounds(target) or target == enemy.pos:
+		if not board.in_bounds(target) or not in_view(target) or target == enemy.pos:
 			continue
 		damage_on_tile[target] = damage_on_tile.get(target, 0) + enemy.damage
 		draw_line(tile_center(enemy.pos), tile_center(target), COLORS["danger_line"], 3.0)
@@ -283,7 +308,7 @@ func draw_intents() -> void:
 
 func draw_units() -> void:
 	for u in board.units:
-		if not u.is_alive():
+		if not u.is_alive() or not in_view(u.pos):
 			continue
 		var center := tile_center(u.pos)
 		draw_circle(center, TILE_SIZE * 0.32, COLORS[u.kind])
@@ -300,24 +325,31 @@ func draw_units() -> void:
 func draw_sidebar() -> void:
 	var y := 44.0
 	y = draw_text_line("SURVIVAL TACTICS  (prototype)", y, 18, COLORS["text"])
-	y = draw_text_line("Turn %d / %d     HP %d / %d" % [turn, TURNS_TO_SURVIVE, player.hp, player.max_hp], y + 4, 16, COLORS["text"])
+	y = draw_text_line("Turn %d     HP %d / %d" % [turn, player.hp, player.max_hp], y + 4, 16, COLORS["text"])
+	y = draw_text_line("Monsters left: %d / %d" % [board.enemies().size(), total_enemies], y, 16, COLORS["text"])
+	y = draw_text_line("Position %d, %d   (world %dx%d)" % [player.pos.x, player.pos.y, board.width, board.height], y, 13, COLORS["dim"])
 	match phase:
 		Phase.PLAYER:
+			if hunters > 0:
+				y = draw_text_line("%d monster(s) hunting you!" % hunters, y, 15, COLORS["bad"])
+			else:
+				y = draw_text_line("Unseen. Resting %d / %d" % [turns_unseen, REST_TURNS], y, 15, COLORS["good"])
 			var move_text := "used" if has_moved or has_attacked else "ready"
 			var shove_text := "used" if has_attacked else "ready"
-			y = draw_text_line("Your move   Move: %s   Shove: %s" % [move_text, shove_text], y, 15, COLORS["good"])
+			y = draw_text_line("Move: %s   Shove: %s" % [move_text, shove_text], y, 15, COLORS["good"])
 		Phase.ENEMY:
-			y = draw_text_line("Enemies are acting...", y, 15, COLORS["bad"])
+			y = draw_text_line("Monsters are acting...", y, 15, COLORS["bad"])
 		Phase.WON:
-			y = draw_text_line("YOU SURVIVED!  Press R", y, 15, COLORS["good"])
+			y = draw_text_line("YOU CLEARED THE LAND!  Press R", y, 15, COLORS["good"])
 		Phase.LOST:
 			y = draw_text_line("YOU DIED.  Press R", y, 15, COLORS["bad"])
 	y += 8
 	for line in [
-		"Click a lit tile: move (before shoving)",
-		"Click adjacent enemy: shove (1 dmg + push)",
-		"Space: end turn      R: restart",
-		"Red tiles: where enemies will strike",
+		"Arrows/WASD: step or shove, ends turn",
+		"Click a lit tile: move up to 3 tiles",
+		"Click adjacent monster: shove (1 dmg + push)",
+		"Space: end turn      R: new world",
+		"Red tiles: where monsters will strike",
 		"Push into rock/unit: +1 dmg. Water: drowns",
 	]:
 		y = draw_text_line(line, y, 13, COLORS["dim"])
