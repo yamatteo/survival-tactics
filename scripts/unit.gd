@@ -13,7 +13,7 @@ var kind: String
 var display_name: String
 var letter: String
 var team: String
-var pos: Vector2i
+var pos: Vector3i  # (x, y, level)
 var hp: int
 var max_hp: int
 var move_range: int
@@ -25,7 +25,7 @@ var attack_type: String  # "shove", "melee" (adjacent tile) or "ranged" (straigh
 var intent_dir := Vector2i.ZERO
 
 
-func _init(p_kind: String, p_pos: Vector2i) -> void:
+func _init(p_kind: String, p_pos: Vector3i) -> void:
 	var stats: Dictionary = STATS[p_kind]
 	kind = p_kind
 	pos = p_pos
