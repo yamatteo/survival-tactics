@@ -27,18 +27,19 @@ const TRUNK_HEIGHT := 5  # voxels of trunk under the canopy (3 m)
 const CANOPY_THICKNESS := 2
 
 # Buildings
-const BUILDING_ATTEMPTS := 60
+const BUILDING_ATTEMPTS := 400
 const MAX_BUILDINGS := 7
 const BUILDING_MIN_SIZE := Vector2i(11, 8)  # 11 wide: stairs, landing and two rooms fit
 const BUILDING_MAX_SIZE := Vector2i(16, 13)
 const MAX_FLOORS := 3
-const MAX_SITE_SLOPE := 4  # voxels of height difference a site may have; earth is piled up to level it
+const MAX_SITE_SLOPE := 6  # voxels of height difference a site may have; earth is piled up to level it
 const BUILDING_GAP := MAX_SITE_SLOPE + 2  # free voxels between buildings (room for the piled earth)
 const ROOM_HEIGHT := Board.FLOOR_HEIGHT - 1  # 4 voxels (2.4 m) from floor to ceiling
 const DOOR_HEIGHT := 3  # 1.8 m: exactly a person
 const WINDOW_CHANCE := 0.3  # per outer wall voxel; windows let you look but not walk through
 const STAIR_STEPS := Board.FLOOR_HEIGHT - 1  # steps before you reach the floor above
 
+const START_FROM_DOOR := 3  # voxels between the front door and where you wake up
 const MIN_START_DISTANCE := 14  # monsters start at least this many voxels away
 const MIN_OPEN_SHARE := 0.4  # reroll maps where less than this is walkable
 const MAX_ATTEMPTS := 10
@@ -70,6 +71,7 @@ static func _build_world(world_seed: int) -> Board:
 
 	var reserved := {}  # columns kept clear of trees and rocks (around buildings)
 	var buildings: Array[Rect2i] = []
+	var doorsteps: Array[Vector3i] = []  # just outside each building's front door
 	for attempt in BUILDING_ATTEMPTS:
 		if buildings.size() >= MAX_BUILDINGS:
 			break
@@ -77,7 +79,7 @@ static func _build_world(world_seed: int) -> Board:
 		var rect := Rect2i(Vector2i(rng.randi_range(2, WIDTH - size.x - 2), rng.randi_range(2, HEIGHT - size.y - 2)), size)
 		if _site_is_ok(rect, ground, buildings):
 			var base := _grade_site(board, ground, rect)
-			_build_house(board, rect, rng.randi_range(1, MAX_FLOORS), base, rng)
+			doorsteps.append(_build_house(board, rect, rng.randi_range(1, MAX_FLOORS), base, rng))
 			buildings.append(rect)
 			var around := rect.grow(MAX_SITE_SLOPE + 1)
 			for y in range(around.position.y, around.end.y):
@@ -85,7 +87,7 @@ static func _build_world(world_seed: int) -> Board:
 					reserved[Vector2i(x, y)] = true
 
 	_add_boulders_and_trees(board, ground, reserved, rng)
-	board.units.append(Unit.new("survivor", _start_position(board)))
+	board.units.append(Unit.new("survivor", _start_position(board, doorsteps)))
 	return board
 
 
@@ -159,8 +161,8 @@ static func _grade_site(board: Board, ground: PackedInt32Array, rect: Rect2i) ->
 ##   - a straight run of stairs (one voxel up per step) from each floor to the
 ##     next, under a hole in the slab above. Stairs alternate between the north
 ##     and the south wall so they never stack on top of each other.
-## `base` is the height of the ground floor.
-static func _build_house(board: Board, rect: Rect2i, floors: int, base: int, rng: RandomNumberGenerator) -> void:
+## `base` is the height of the ground floor. Returns the spot just outside the front door.
+static func _build_house(board: Board, rect: Rect2i, floors: int, base: int, rng: RandomNumberGenerator) -> Vector3i:
 	var x0 := rect.position.x
 	var y0 := rect.position.y
 	var x1 := rect.end.x - 1
@@ -199,6 +201,7 @@ static func _build_house(board: Board, rect: Rect2i, floors: int, base: int, rng
 	if rng.randf() < 0.5:
 		var door_y := rng.randi_range(y0 + 2, y1 - 2)
 		board.fill_column(x1, door_y, base, base + DOOR_HEIGHT - 1, Board.Cell.AIR)
+	return Vector3i(door_x, y1 + 1, base)
 
 
 ## Window openings: a sill one voxel high, then two voxels of air at eye height.
@@ -258,9 +261,24 @@ static func _add_tree(board: Board, x: int, y: int, g: int) -> void:
 					board.set_cell(p, Board.Cell.LEAVES)
 
 
-## The free standing spot nearest the centre of the map.
-static func _start_position(board: Board) -> Vector3i:
+## Where the survivor wakes up: a few steps in front of the door of the
+## building nearest the centre, so there is a house in sight right away.
+## With no building, the free spot nearest the centre.
+static func _start_position(board: Board, doorsteps: Array[Vector3i]) -> Vector3i:
 	var center := Vector2i(WIDTH / 2, HEIGHT / 2)
+	var best := Board.NOWHERE
+	for door in doorsteps:
+		for back in range(START_FROM_DOOR, -1, -1):
+			var spot := Vector3i(door.x, door.y + back, 0)
+			if not board.in_columns(Vector2i(spot.x, spot.y)):
+				continue
+			spot.z = board.floor_height(Vector2i(spot.x, spot.y), door.z + 1)
+			if board.is_standable(spot) and board.roof_above(spot) == Board.NOWHERE:
+				if best == Board.NOWHERE or Vector2(spot.x - center.x, spot.y - center.y).length() < Vector2(best.x - center.x, best.y - center.y).length():
+					best = spot
+				break
+	if best != Board.NOWHERE:
+		return best
 	for radius in maxi(WIDTH, HEIGHT):
 		for y in range(center.y - radius, center.y + radius + 1):
 			for x in range(center.x - radius, center.x + radius + 1):

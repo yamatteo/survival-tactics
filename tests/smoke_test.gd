@@ -195,6 +195,13 @@ func test_world_gen() -> void:
 	check(heights.size() >= 5, "you can walk at many heights (%d)" % heights.size())
 	check(concrete > 0 and upper_floors > 0, "the world has buildings (%d concrete voxels) with upper floors you can reach (%d spots)" % [concrete, upper_floors])
 	check(water > 0 and leaves > 0, "the world has lakes (%d) and trees (%d leaves)" % [water, leaves])
+	var house_in_sight := false
+	for dy in range(-Board.SIGHT_RADIUS, Board.SIGHT_RADIUS + 1):
+		for dx in range(-Board.SIGHT_RADIUS, Board.SIGHT_RADIUS + 1):
+			var column := Vector2i(player.pos.x + dx, player.pos.y + dy)
+			if board.in_columns(column) and board.get_cell(board.surface_below(column, Board.MAX_Z)) == Board.Cell.CONCRETE:
+				house_in_sight = true
+	check(house_in_sight, "you wake up with a building in view")
 	var again := WorldGen.generate(12345)
 	check(again.player().pos == player.pos and again.enemies()[0].pos == board.enemies()[0].pos, "same seed, same world")
 
