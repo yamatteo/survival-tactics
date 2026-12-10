@@ -5,6 +5,8 @@ extends RefCounted
 ## so the player can dodge it or push the enemy so it hits something else.
 
 const WANDER_CHANCE := 0.6  # chance an unaware monster takes a random step
+const PATH_LIMIT := Board.SIGHT_RADIUS * 4  # how far (in steps) a hunter plans its route
+const SPITTER_BEST_RANGE := 4  # voxels a spitter likes to keep between itself and its target
 
 
 ## One monster's turn. If it can see the target it closes in and telegraphs
@@ -28,7 +30,7 @@ static func wander(enemy: Unit, board: Board) -> void:
 
 ## Moves `enemy` to its favourite reachable tile and sets its attack direction.
 static func plan_turn(enemy: Unit, board: Board, target: Unit) -> void:
-	var walk := board.path_distances(target.pos)  # how far each tile is from the target, on foot
+	var walk := board.path_distances(target.pos, PATH_LIMIT)  # how far each tile is from the target, on foot
 	var options := board.reachable_tiles(enemy.pos, enemy.move_range)
 	options.append(enemy.pos)  # standing still is allowed
 	var best_tile := enemy.pos
@@ -45,14 +47,14 @@ static func plan_turn(enemy: Unit, board: Board, target: Unit) -> void:
 
 ## Higher score = better place for this enemy to end its move.
 static func score_tile(enemy: Unit, tile: Vector3i, board: Board, target: Unit, walk: Dictionary) -> float:
-	var walk_dist: float = walk.get(tile, 99)
+	var walk_dist: float = walk.get(tile, PATH_LIMIT + 10)
 	var dir := direction_toward(tile, target.pos)
-	var would_hit := board.attack_target(enemy, tile, dir) == target.pos
+	var would_hit := Board.in_body(target.pos, board.attack_target(enemy, tile, dir))
 	if enemy.attack_type == "ranged":
 		# Spitters want a clear straight shot from a few tiles away.
 		var dist := Board.sight_distance(tile, target.pos)
 		if would_hit and dist >= 2:
-			return 100.0 - absi(dist - 3)
+			return 100.0 - absi(dist - SPITTER_BEST_RANGE)
 		var off_axis := mini(absi(tile.x - target.pos.x), absi(tile.y - target.pos.y))
 		return -2.0 * off_axis - 0.5 * walk_dist
 	# Brutes want to stand where their swing connects.
